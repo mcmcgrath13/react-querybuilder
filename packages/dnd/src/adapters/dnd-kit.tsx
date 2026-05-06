@@ -1,4 +1,6 @@
 import type {
+  DroppableContainer,
+  KeyboardCoordinateGetter,
   DndContext as DndContextImport,
   KeyboardSensor as KeyboardSensorImport,
   PointerSensor as PointerSensorImport,
@@ -82,6 +84,68 @@ const DragStateContext = createContext(defaultDragState);
 // #endregion
 
 // #region Helpers
+
+// Instead of having each up/down move the coordinates 25px, have them swap with the
+// non-child-item below/above
+const keyboardCoordinateGetter: KeyboardCoordinateGetter = (
+  event,
+  { context: { active, activeNode, collisionRect, droppableRects, droppableContainers } }
+) => {
+  if (!active || !collisionRect) {
+    return undefined;
+  }
+
+  let closest: DroppableContainer | null = null;
+  let closestPx = 9999999;
+
+  for (const entry of droppableContainers.getEnabled()) {
+    if (!entry || entry?.disabled) {
+      continue;
+    }
+
+    // don't want to move group to any of its children
+    if (activeNode?.contains(entry.node.current)) continue;
+
+    const rect = droppableRects.get(entry.id);
+    if (!rect) continue;
+
+    switch (event.code) {
+      case 'ArrowDown':
+        if (collisionRect.top < rect.top && rect.top - collisionRect.top < closestPx) {
+          closest = entry;
+          closestPx = rect.top - collisionRect.top;
+        }
+        break;
+      case 'ArrowUp':
+        if (collisionRect.top > rect.top && collisionRect.top - rect.top < closestPx) {
+          closest = entry;
+          closestPx = collisionRect.top - rect.top;
+        }
+        break;
+    }
+  }
+
+  if (closest != null) {
+    const newRect = droppableRects.get(closest.id);
+
+    if (newRect) {
+      // when moving down, need to account for size differences between swapping items
+      const isAfterActive = 'ArrowDown' === event.code;
+      const offset = {
+        x: isAfterActive ? collisionRect.width - newRect.width : 0,
+        y: isAfterActive ? collisionRect.height - newRect.height : 0,
+      };
+      const rectCoordinates = {
+        x: newRect.left - offset.x,
+        y: newRect.top - offset.y,
+      };
+
+      return rectCoordinates;
+    }
+  }
+
+  return undefined;
+};
 
 const getDragId = (type: DndDropTargetType, path: number[], qbId: string): string =>
   `drag-${type}-${qbId}-${path.join('_')}`;
@@ -319,7 +383,9 @@ export const createDndKitAdapter = (dndKitExports: DndKitExports): DndAdapter =>
 
     const sensors = useSensors(
       useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-      useSensor(KeyboardSensor)
+      useSensor(KeyboardSensor, {
+        coordinateGetter: keyboardCoordinateGetter,
+      })
     );
 
     const handleDragStart = useCallback(
